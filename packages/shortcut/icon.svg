@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="DSH Piano Shortcut">
+  <circle cx="8" cy="27" r="3" fill="#80A0D0"/>
+  <path d="M8 19A8 8 0 0 1 16 27" fill="none" stroke="#80A0D0" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M8 12A15 15 0 0 1 23 27" fill="none" stroke="#6070B0" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M8 5A22 22 0 0 1 30 27" fill="none" stroke="#5F6FAF" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

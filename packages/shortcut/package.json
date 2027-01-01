@@ -1,0 +1,32 @@
+{
+  "name": "@local/dsh-piano-shortcut",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Background Web Audio number-scale shortcuts: play C4–B4 with 1–7 and trigger DSH commands from 1.5-second combinations.",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "icon.svg",
+    "README.md",
+    "locale/*.json"
+  ],
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}
