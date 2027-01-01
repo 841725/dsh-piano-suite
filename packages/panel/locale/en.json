@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Piano Command Panel",
+    "description": "Adds a Piano Commands entry to the left sidebar for viewing, searching, adding, editing, deleting, and resetting note-to-command mappings. Edits take effect immediately and persist locally. The panel's bottom-right corner enters concept performance mode."
+  }
+}
