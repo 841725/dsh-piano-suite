@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Piano Shortcut",
+    "description": "Listens for number keys 1–7 in the background and synthesizes C4–B4 with Web Audio. A note combination completed within 1.5 seconds triggers its DSH command. Digits are never captured while an input is focused, and normal mode adds no piano UI or floating window."
+  }
+}
