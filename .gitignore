@@ -1,0 +1,11 @@
+# Dependencies (this bundle has none at runtime)
+node_modules/
+
+# Local scratch and logs
+.dsh-scratch/
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini

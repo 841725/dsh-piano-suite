@@ -1,0 +1,9 @@
+# DSH Piano Suite: one bundle, two independently toggleable plugin rows.
+# Relative specifiers resolve from this patch file; each child directory is its
+# own package manifest so DSH's client-module roster gives it a distinct browser
+# module and display metadata.
+- insert:
+    - id: dsh-piano-shortcut
+      name: './packages/shortcut/index.js'
+    - id: dsh-piano-panel
+      name: './packages/panel/index.js'
