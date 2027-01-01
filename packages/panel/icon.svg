@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="DSH Piano Command Panel">
+  <rect x="4.5" y="5.5" width="27" height="25" rx="6.5" fill="none" stroke="#5F6FAF" stroke-width="2.4"/>
+  <circle cx="11" cy="12" r="1.8" fill="#80A0D0"/>
+  <circle cx="11" cy="18" r="1.8" fill="#80A0D0"/>
+  <circle cx="11" cy="24" r="1.8" fill="#80A0D0"/>
+  <path d="M16 12h10M16 18h6.5M16 24h10.5" fill="none" stroke="#6070B0" stroke-width="2.4" stroke-linecap="round"/>
+</svg>
