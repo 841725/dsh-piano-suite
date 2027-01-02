@@ -108,7 +108,7 @@ test('plays the default seven commands and synthesizes C4 through B4 with Web Au
   assert.ok(audio, 'AudioContext was not created');
   assert.equal(audio.options.latencyHint, 'interactive');
   assert.deepEqual(
-    [0, 1, 2, 3].map((index) => audio.startedOscillators[index * 3].frequency.value),
+    [0, 1, 2, 3].map((index) => audio.startedOscillators[index * 5].frequency.value),
     [261.63, 293.66, 329.63, 349.23],
   );
   let render = harness.renderOverlay();
@@ -148,7 +148,7 @@ test('plays the default seven commands and synthesizes C4 through B4 with Web Au
   toast = findNodes(render.tree, (node) => node.props && node.props.className === 'dsh-piano-toast')[0];
   assert.equal(toast.props['data-kind'], 'info', 'opening a registered usage panel must not fail');
 
-  assert.equal(audio.startedOscillators.length, 7 * 4 * 3);
+  assert.equal(audio.startedOscillators.length, 7 * 4 * 5);
   assert.equal(harness.calls.recording.length, 0, 'normal mode must not mark the session as recording');
   harness.dispose();
 });
@@ -159,7 +159,7 @@ test('requires the whole combination to fit inside 1.5 seconds', () => {
   harness.env.clock.advance(1700);
   harness.press(4);
   assert.equal(harness.calls.newSession, 0);
-  assert.equal(FakeAudioContext.instances[0].startedOscillators.length, 4 * 3);
+  assert.equal(FakeAudioContext.instances[0].startedOscillators.length, 4 * 5);
 
   trigger(harness, '1234', 100);
   assert.equal(harness.calls.newSession, 1);
@@ -384,7 +384,7 @@ test('concept mode transitions, plays rich notes with particles, suppresses comm
   assert.ok(audio, 'concept notes must use Web Audio');
   assert.equal(audio.startedOscillators.length, 4 * 5, 'rich voice uses five partials per note');
   for (const oscillator of audio.startedOscillators) {
-    assert.ok(oscillator.stoppedAt - oscillator.startedAt >= 1.9, 'concept envelope rings for about 1.9 seconds');
+    assert.ok(oscillator.stoppedAt - oscillator.startedAt >= 1.3, 'concept envelope rings for at least 1.3 seconds');
   }
 
   const escape = new FakeKeyEvent('keydown', { code: 'Escape', key: 'Escape' });

@@ -199,6 +199,11 @@ class FakeParam {
     this.value = value;
     this.events.push(['exp', value, time]);
   }
+
+  linearRampToValueAtTime(value, time) {
+    this.value = value;
+    this.events.push(['lin', value, time]);
+  }
 }
 
 class FakeGain {
