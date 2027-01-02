@@ -28,6 +28,57 @@ window.__ModuleLoader__.load({
     const NINJA_ENTER = 'dsh-piano:ninja-enter';
     const NINJA_ACK = 'dsh-piano:ninja-ack';
     const NINJA_DURATION_MS = 30000;
+    const TIMBRES = Object.freeze({
+      piano: {
+        filterFreq: 2800,
+        filterQ: 0.45,
+        attack: 0.006,
+        decay: 0.22,
+        sustain: 0.42,
+        release: 0.55,
+        sustainHold: 1.45,
+        peak: 0.24,
+        partials: [
+          { type: 'triangle', ratio: 1, gain: 0.72, detune: -1.5 },
+          { type: 'sine', ratio: 1, gain: 0.35, detune: 1.5 },
+          { type: 'sine', ratio: 2, gain: 0.2, detune: 0 },
+          { type: 'sine', ratio: 3, gain: 0.075, detune: 2 },
+          { type: 'sine', ratio: 4, gain: 0.025, detune: -1 },
+        ],
+      },
+      musicbox: {
+        filterFreq: 5200,
+        filterQ: 0.8,
+        attack: 0.003,
+        decay: 0.35,
+        sustain: 0.18,
+        release: 1.1,
+        sustainHold: 1.8,
+        peak: 0.22,
+        partials: [
+          { type: 'sine', ratio: 1, gain: 0.65, detune: 0 },
+          { type: 'sine', ratio: 2, gain: 0.3, detune: 2 },
+          { type: 'sine', ratio: 4, gain: 0.14, detune: -2 },
+          { type: 'sine', ratio: 5.5, gain: 0.05, detune: 0 },
+        ],
+      },
+      synth: {
+        filterFreq: 2200,
+        filterQ: 1.4,
+        attack: 0.025,
+        decay: 0.18,
+        sustain: 0.62,
+        release: 0.42,
+        sustainHold: 1.15,
+        peak: 0.16,
+        partials: [
+          { type: 'sawtooth', ratio: 1, gain: 0.32, detune: -5 },
+          { type: 'triangle', ratio: 1, gain: 0.45, detune: 5 },
+          { type: 'sine', ratio: 0.5, gain: 0.22, detune: 0 },
+        ],
+      },
+    });
+    const TIMBRE_IDS = ['piano', 'musicbox', 'synth'];
     const NINJA_FRUITS = Object.freeze([
       { name: '🍎', note: 0, label: 'Do', color: '#ff5252' },
       { name: '🍊', note: 2, label: 'Re', color: '#ff9800' },
@@ -360,6 +411,7 @@ window.__ModuleLoader__.load({
       let master = null;
       let compressor = null;
       const LOOKAHEAD_SEC = 0.002;
+      let settings = { volume: 0.8, timbre: 'piano', sustain: false };
 
       function tryResume(audio) {
         if (!audio) return;
@@ -381,7 +433,7 @@ window.__ModuleLoader__.load({
         try {
           context = new Ctor({ latencyHint: 'interactive' });
           master = context.createGain();
-          master.gain.value = 0.8;
+          master.gain.value = settings.volume;
           if (typeof context.createDynamicsCompressor === 'function') {
             compressor = context.createDynamicsCompressor();
             compressor.threshold.value = -12;
@@ -411,55 +463,139 @@ window.__ModuleLoader__.load({
         return true;
       }
 
-      function play(noteIndex, rich) {
+      function configure(next) {
+        if (!next || typeof next !== 'object') return;
+        if (typeof next.volume === 'number' && Number.isFinite(next.volume)) {
+          settings.volume = Math.max(0, Math.min(1, next.volume));
+          if (master && master.gain) {
+            try {
+              master.gain.setValueAtTime(settings.volume, context ? context.currentTime : 0);
+            } catch {
+              master.gain.value = settings.volume;
+            }
+          }
+        }
+        if (typeof next.timbre === 'string' && TIMBRE_IDS.includes(next.timbre)) {
+          settings.timbre = next.timbre;
+        }
+        if (typeof next.sustain === 'boolean') {
+          settings.sustain = next.sustain;
+        }
+      }
+
+      function scheduleNote(audio, destination, noteIndex, startAt, rich, opts) {
+        const timbreName = (opts && opts.timbre) || settings.timbre;
+        const spec = TIMBRES[timbreName] || TIMBRES.piano;
+        const useSustain = opts && typeof opts.sustain === 'boolean' ? opts.sustain : settings.sustain;
+        const frequency = NOTE_FREQUENCIES[Math.max(0, Math.min(NOTE_FREQUENCIES.length - 1, noteIndex))];
+        const attack = spec.attack;
+        const decay = spec.decay;
+        const sustainLevel = Math.max(0.0001, spec.peak * spec.sustain);
+        const hold = useSustain ? spec.sustainHold : (rich ? 0.55 : 0.25);
+        const release = useSustain ? spec.release * 1.45 : spec.release;
+        const total = attack + decay + hold + release;
+        const filter = audio.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(rich ? spec.filterFreq : Math.max(1400, spec.filterFreq * 0.8), startAt);
+        filter.Q.value = spec.filterQ;
+        const envelope = audio.createGain();
+        envelope.gain.setValueAtTime(0.0001, startAt);
+        envelope.gain.linearRampToValueAtTime(rich ? spec.peak : spec.peak * 0.72, startAt + attack);
+        envelope.gain.exponentialRampToValueAtTime(sustainLevel, startAt + attack + decay);
+        envelope.gain.setValueAtTime(sustainLevel, startAt + attack + decay + hold);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, startAt + total);
+        filter.connect(envelope);
+        envelope.connect(destination);
+        for (const partial of spec.partials) {
+          const oscillator = audio.createOscillator();
+          oscillator.type = partial.type;
+          oscillator.frequency.setValueAtTime(frequency * partial.ratio, startAt);
+          if (oscillator.detune) oscillator.detune.setValueAtTime(partial.detune, startAt);
+          const gain = audio.createGain();
+          gain.gain.setValueAtTime(partial.gain, startAt);
+          oscillator.connect(gain);
+          gain.connect(filter);
+          oscillator.start(startAt);
+          oscillator.stop(startAt + total + 0.05);
+        }
+        return total;
+      }
+
+      function play(noteIndex, rich, opts) {
         try {
           const audio = ensureContext();
           if (!audio || !master) return false;
           tryResume(audio);
           const now = audio.currentTime + LOOKAHEAD_SEC;
-          const frequency = NOTE_FREQUENCIES[Math.max(0, Math.min(NOTE_FREQUENCIES.length - 1, noteIndex))];
-          const duration = rich ? 1.9 : 0.72;
-          const peak = rich ? 0.2 : 0.14;
-          const attack = 0.008;
-          const filter = audio.createBiquadFilter();
-          filter.type = 'lowpass';
-          filter.frequency.setValueAtTime(rich ? 3200 : 2300, now);
-          filter.Q.value = 0.35;
-          const envelope = audio.createGain();
-          envelope.gain.setValueAtTime(0.0001, now);
-          envelope.gain.exponentialRampToValueAtTime(peak, now + attack);
-          envelope.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-          filter.connect(envelope);
-          envelope.connect(master);
-          const partials = rich
-            ? [
-              { type: 'triangle', ratio: 1, gain: 0.62, detune: -2 },
-              { type: 'triangle', ratio: 1, gain: 0.24, detune: 4 },
-              { type: 'sine', ratio: 2, gain: 0.14, detune: 0 },
-              { type: 'sine', ratio: 3, gain: 0.06, detune: 3 },
-              { type: 'sine', ratio: 4, gain: 0.025, detune: 0 },
-            ]
-            : [
-              { type: 'triangle', ratio: 1, gain: 0.72, detune: 0 },
-              { type: 'sine', ratio: 2, gain: 0.14, detune: 0 },
-              { type: 'sine', ratio: 3, gain: 0.05, detune: 0 },
-            ];
-          for (const partial of partials) {
-            const oscillator = audio.createOscillator();
-            oscillator.type = partial.type;
-            oscillator.frequency.setValueAtTime(frequency * partial.ratio, now);
-            if (oscillator.detune) oscillator.detune.setValueAtTime(partial.detune, now);
-            const gain = audio.createGain();
-            gain.gain.setValueAtTime(partial.gain, now);
-            oscillator.connect(gain);
-            gain.connect(filter);
-            oscillator.start(now);
-            oscillator.stop(now + duration + 0.06);
-          }
+          scheduleNote(audio, master, noteIndex, now, rich, opts);
           return true;
         } catch {
           return false;
         }
+      }
+
+      function click() {
+        try {
+          const audio = ensureContext();
+          if (!audio || !master) return;
+          tryResume(audio);
+          const now = audio.currentTime + LOOKAHEAD_SEC;
+          const osc = audio.createOscillator();
+          const env = audio.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(1040, now);
+          osc.frequency.exponentialRampToValueAtTime(520, now + 0.03);
+          env.gain.setValueAtTime(0.0001, now);
+          env.gain.linearRampToValueAtTime(0.18, now + 0.004);
+          env.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+          osc.connect(env);
+          env.connect(master);
+          osc.start(now);
+          osc.stop(now + 0.05);
+        } catch {
+          /* ignore metronome errors */
+        }
+      }
+
+      async function renderWav(events, opts) {
+        const OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        if (!OfflineCtor || !Array.isArray(events) || events.length === 0) return null;
+        const sampleRate = 44100;
+        const lastMs = events.reduce((max, ev) => Math.max(max, Number(ev.atMs) || 0), 0);
+        const durationSec = Math.max(1.5, lastMs / 1000 + 2.4);
+        const offline = new OfflineCtor(1, Math.ceil(durationSec * sampleRate), sampleRate);
+        const outGain = offline.createGain();
+        outGain.gain.value = settings.volume;
+        outGain.connect(offline.destination);
+        for (const ev of events) {
+          const startAt = Math.max(0, (Number(ev.atMs) || 0) / 1000);
+          scheduleNote(offline, outGain, ev.noteIndex, startAt, true, opts);
+        }
+        const buffer = await offline.startRendering();
+        const samples = buffer.getChannelData(0);
+        const wav = new ArrayBuffer(44 + samples.length * 2);
+        const view = new DataView(wav);
+        const writeStr = (offset, str) => {
+          for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i));
+        };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + samples.length * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, samples.length * 2, true);
+        for (let i = 0; i < samples.length; i += 1) {
+          const s = Math.max(-1, Math.min(1, samples[i]));
+          view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        }
+        return new Blob([wav], { type: 'audio/wav' });
       }
 
       function dispose() {
@@ -476,7 +612,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return { warmup, play, dispose };
+      return { warmup, configure, play, click, renderWav, dispose };
     }
 
     /* ================================================================== *
@@ -1328,6 +1464,10 @@ window.__ModuleLoader__.load({
         let ninjaTimer = null;
         let ninjaTickTimer = null;
         let ninjaSpawnTimer = null;
+        let metronomeTimer = null;
+        let replayTimers = [];
+        let recordingEvents = [];
+        let recordingStartedAt = 0;
         let priorFocus = null;
         let captureActive = false;
         let disposed = false;
@@ -1389,6 +1529,18 @@ window.__ModuleLoader__.load({
             clearTimeout(conceptTimer);
             conceptTimer = null;
           }
+        }
+
+        function clearMetronome() {
+          if (metronomeTimer !== null) {
+            clearInterval(metronomeTimer);
+            metronomeTimer = null;
+          }
+        }
+
+        function clearReplayTimers() {
+          for (const t of replayTimers) clearTimeout(t);
+          replayTimers = [];
         }
 
         function clearNinjaTimers() {
@@ -1456,6 +1608,8 @@ window.__ModuleLoader__.load({
         function finishExit() {
           conceptTimer = null;
           clearNinjaTimers();
+          clearMetronome();
+          clearReplayTimers();
           store.setNinja({ active: false, remainingSec: 30, score: 0 });
           if (disposed) return;
           setShortcutCapture(false);
@@ -1478,6 +1632,11 @@ window.__ModuleLoader__.load({
         function triggerConceptNote(noteIndex, element) {
           if (disposed) return;
           audio.play(noteIndex, true);
+          const studio = store.getSnapshot().studio;
+          if (studio && studio.recording) {
+            recordingEvents.push({ noteIndex, atMs: Date.now() - recordingStartedAt });
+            store.setStudio({ ...studio, recordedCount: recordingEvents.length });
+          }
           let key = element || null;
           if (!key && typeof document !== 'undefined') {
             key = document.querySelector(`[data-dsh-piano-key="${noteIndex}"]`);
@@ -1492,10 +1651,18 @@ window.__ModuleLoader__.load({
               }
             }, 155);
           }
-          const cached = keyGeometryCache.get(noteIndex);
-          if (cached && burstRef.current) {
+          let pos = keyGeometryCache.get(noteIndex);
+          if (!pos && key && typeof key.getBoundingClientRect === 'function') {
+            const rect = key.getBoundingClientRect();
+            pos = {
+              x: rect.left + rect.width / 2,
+              y: rect.top + Math.min(rect.height * 0.32, 70),
+            };
+            keyGeometryCache.set(noteIndex, pos);
+          }
+          if (pos && burstRef.current) {
             try {
-              burstRef.current(cached.x, cached.y, noteIndex);
+              burstRef.current(pos.x, pos.y, noteIndex);
             } catch {
               /* the canvas may be between resize frames */
             }
@@ -1668,7 +1835,11 @@ window.__ModuleLoader__.load({
             const field = createParticleField(canvas);
             burstRef.current = field.burst;
             field.start();
-            const onResize = () => field.resize();
+            cacheConceptGeometry();
+            const onResize = () => {
+              field.resize();
+              cacheConceptGeometry();
+            };
             window.addEventListener('resize', onResize);
             return () => {
               window.removeEventListener('resize', onResize);
@@ -1834,6 +2005,7 @@ window.__ModuleLoader__.load({
 
           useEffect(() => {
             if (phase !== 'active') return;
+            cacheConceptGeometry();
             const stage = stageRef.current;
             if (!stage || typeof stage.focus !== 'function') return;
             try {
@@ -1952,6 +2124,8 @@ window.__ModuleLoader__.load({
                 className: 'dsh-piano-concept',
                 'data-dsh-piano-concept': '',
                 'data-phase': phase,
+                'data-theme': (snapshot.studio && snapshot.studio.theme) || 'dark',
+                style: snapshot.studio && snapshot.studio.theme === 'light' ? { background: '#f5f4f0', color: '#1a1a1f' } : undefined,
                 role: 'dialog',
                 'aria-modal': 'true',
                 'aria-label': copy.conceptTitle,
@@ -1965,6 +2139,145 @@ window.__ModuleLoader__.load({
                   className: 'dsh-piano-stage',
                   tabIndex: -1,
                 },
+                (() => {
+                  const st = snapshot.studio || { timbre: 'piano', volume: 0.8, sustain: false, theme: 'dark', metronome: false, bpm: 100, recording: false, recordedCount: 0 };
+                  const btnStyle = {
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    border: st.theme === 'light' ? '1px solid rgba(0,0,0,0.2)' : '1px solid rgba(255,255,255,0.22)',
+                    background: st.theme === 'light' ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.08)',
+                    color: st.theme === 'light' ? '#1a1a1f' : '#fff',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  };
+                  return h(
+                    'div',
+                    { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', justifyContent: 'center', zIndex: 5 } },
+                    h(
+                      'select',
+                      {
+                        'aria-label': '音色',
+                        value: st.timbre,
+                        style: btnStyle,
+                        onChange: (e) => {
+                          const timbre = e.target.value;
+                          audio.configure({ timbre });
+                          store.setStudio({ ...st, timbre });
+                        },
+                      },
+                      h('option', { value: 'piano' }, '钢琴'),
+                      h('option', { value: 'musicbox' }, '八音盒'),
+                      h('option', { value: 'synth' }, '合成器'),
+                    ),
+                    h(
+                      'input',
+                      {
+                        type: 'range',
+                        min: 0,
+                        max: 100,
+                        'aria-label': '音量',
+                        value: Math.round(st.volume * 100),
+                        style: { width: '76px', cursor: 'pointer' },
+                        onChange: (e) => {
+                          const volume = Number(e.target.value) / 100;
+                          audio.configure({ volume });
+                          store.setStudio({ ...st, volume });
+                        },
+                      },
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: { ...btnStyle, opacity: st.sustain ? 1 : 0.72 },
+                        onClick: () => {
+                          const sustain = !st.sustain;
+                          audio.configure({ sustain });
+                          store.setStudio({ ...st, sustain });
+                        },
+                      },
+                      st.sustain ? '延音：开' : '延音：关',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle,
+                        onClick: () => {
+                          const metronome = !st.metronome;
+                          clearMetronome();
+                          if (metronome) {
+                            audio.click();
+                            metronomeTimer = setInterval(() => audio.click(), Math.round(60000 / (st.bpm || 100)));
+                          }
+                          store.setStudio({ ...st, metronome });
+                        },
+                      },
+                      st.metronome ? `节拍器 ${st.bpm}` : '节拍器：关',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle,
+                        onClick: () => {
+                          if (!st.recording) {
+                            recordingEvents = [];
+                            recordingStartedAt = Date.now();
+                            store.setStudio({ ...st, recording: true, recordedCount: 0 });
+                          } else {
+                            store.setStudio({ ...st, recording: false, recordedCount: recordingEvents.length });
+                          }
+                        },
+                      },
+                      st.recording ? `停止录制 (${st.recordedCount})` : '录制',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle,
+                        disabled: recordingEvents.length === 0,
+                        onClick: () => {
+                          clearReplayTimers();
+                          for (const ev of recordingEvents) {
+                            const t = setTimeout(() => triggerConceptNote(ev.noteIndex, null), ev.atMs);
+                            replayTimers.push(t);
+                          }
+                        },
+                      },
+                      '回放',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle,
+                        disabled: recordingEvents.length === 0,
+                        onClick: async () => {
+                          const blob = await audio.renderWav(recordingEvents, { timbre: st.timbre, sustain: st.sustain });
+                          if (!blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `dsh-piano-${Date.now()}.wav`;
+                          a.click();
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        },
+                      },
+                      '导出 WAV',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle,
+                        onClick: () => store.setStudio({ ...st, theme: st.theme === 'dark' ? 'light' : 'dark' }),
+                      },
+                      st.theme === 'dark' ? '浅色主题' : '深色主题',
+                    ),
+                  );
+                })(),
                 h(
                   'p',
                   { id: 'dsh-piano-concept-hint', className: 'dsh-piano-hint' },
@@ -2021,6 +2334,8 @@ window.__ModuleLoader__.load({
             window.removeEventListener(NINJA_ENTER, onNinjaEnter);
             clearConceptTimer();
             clearNinjaTimers();
+            clearMetronome();
+            clearReplayTimers();
             clearToastTimer();
             setShortcutCapture(false);
             const phase = store.getSnapshot().concept;
@@ -2041,6 +2356,7 @@ window.__ModuleLoader__.load({
         toast: null,
         concept: 'idle',
         ninja: { active: false, remainingSec: 30, score: 0 },
+        studio: { timbre: 'piano', volume: 0.8, sustain: false, theme: 'dark', metronome: false, bpm: 100, recording: false, recordedCount: 0 },
       };
       const listeners = new Set();
       const emit = (patch) => {
@@ -2076,6 +2392,9 @@ window.__ModuleLoader__.load({
         },
         setNinja(ninja) {
           emit({ ninja });
+        },
+        setStudio(studio) {
+          emit({ studio });
         },
       };
     }
