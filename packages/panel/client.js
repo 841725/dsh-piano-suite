@@ -25,6 +25,8 @@ window.__ModuleLoader__.load({
     const PRESENCE_ACK = 'dsh-piano:presence-ack';
     const CONCEPT_ENTER = 'dsh-piano:concept-enter';
     const CONCEPT_ACK = 'dsh-piano:concept-ack';
+    const NINJA_ENTER = 'dsh-piano:ninja-enter';
+    const NINJA_ACK = 'dsh-piano:ninja-ack';
     const MAX_MAPPINGS = 64;
     const MAX_NOTES = 8;
     const INSTANCE_ID = makeId();
@@ -88,6 +90,9 @@ window.__ModuleLoader__.load({
         enterConcept: '进入概念模式 →',
         enteringConcept: '正在进入…',
         conceptAria: '进入全屏概念演奏模式',
+        enterNinja: '水果忍者模式 →',
+        enteringNinja: '正在进入…',
+        ninjaAria: '进入全屏水果忍者音阶模式（30 秒后自动退出）',
         savedAdd: '已添加并保存，立即生效。',
         savedEdit: '已保存修改，立即生效。',
         savedRemove: '已删除并保存，立即生效。',
@@ -151,6 +156,9 @@ window.__ModuleLoader__.load({
         enterConcept: 'Enter concept mode →',
         enteringConcept: 'Entering…',
         conceptAria: 'Enter full-screen concept performance mode',
+        enterNinja: 'Fruit Ninja mode →',
+        enteringNinja: 'Entering…',
+        ninjaAria: 'Enter full-screen Fruit Ninja scale mode (auto-exits after 30s)',
         savedAdd: 'Added and saved. The mapping is active now.',
         savedEdit: 'Changes saved. The mapping is active now.',
         savedRemove: 'Deleted and saved.',
@@ -878,6 +886,37 @@ window.__ModuleLoader__.load({
           });
         }
 
+        function requestNinja(timeoutMs) {
+          return new Promise((resolve) => {
+            let settled = false;
+            const onAck = (event) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve(Boolean(event && event.detail && event.detail.ok));
+            };
+            const timer = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve(false);
+            }, timeoutMs || 700);
+            function cleanup() {
+              clearTimeout(timer);
+              window.removeEventListener(NINJA_ACK, onAck);
+            }
+            window.addEventListener(NINJA_ACK, onAck);
+            try {
+              window.dispatchEvent(new CustomEvent(NINJA_ENTER));
+            } catch {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve(false);
+            }
+          });
+        }
+
         function SidebarIcon(props) {
           const size = props && typeof props.size === 'number' ? props.size : 18;
           return h(PanelGlyph, { size });
@@ -1049,6 +1088,15 @@ window.__ModuleLoader__.load({
             setEnteringConcept(true);
             setNotice(null);
             const ok = await requestConcept(700);
+            setEnteringConcept(false);
+            if (!ok) setNotice({ kind: 'error', text: copy.errors.mainUnavailable });
+          }
+
+          async function enterNinja() {
+            if (enteringConcept) return;
+            setEnteringConcept(true);
+            setNotice(null);
+            const ok = await requestNinja(700);
             setEnteringConcept(false);
             if (!ok) setNotice({ kind: 'error', text: copy.errors.mainUnavailable });
           }
@@ -1369,6 +1417,20 @@ window.__ModuleLoader__.load({
                   disabled: enteringConcept,
                 },
                 enteringConcept ? copy.enteringConcept : copy.enterConcept,
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-piano-panel-concept-btn',
+                  'data-dsh-piano-ninja-entry': '',
+                  'aria-label': copy.ninjaAria,
+                  title: mainAlive ? copy.enterNinja : copy.errors.mainUnavailable,
+                  onClick: enterNinja,
+                  disabled: enteringConcept,
+                  style: { marginLeft: '8px' },
+                },
+                enteringConcept ? copy.enteringNinja : copy.enterNinja,
               ),
             ),
           );

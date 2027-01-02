@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-piano-panel",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "Sidebar manager for Piano Shortcut mappings: view, search, add, edit, delete, reset defaults, and enter concept mode.",
