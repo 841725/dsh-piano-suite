@@ -1,9 +1,24 @@
 {
-  "name": "@local/dsh-piano-suite",
-  "version": "1.0.0",
-  "private": true,
+  "name": "dsh-piano-suite",
+  "version": "1.0.5",
   "type": "module",
   "description": "DSH Piano Suite: a background number-scale shortcut plugin, a sidebar mapping manager, and a full-screen concept performance mode.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/841725/dsh-piano-suite.git"
+  },
+  "homepage": "https://github.com/841725/dsh-piano-suite#readme",
+  "bugs": {
+    "url": "https://github.com/841725/dsh-piano-suite/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "piano",
+    "shortcut"
+  ],
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
