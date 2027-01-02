@@ -25,7 +25,20 @@ window.__ModuleLoader__.load({
     const PRESENCE_ACK = 'dsh-piano:presence-ack';
     const CONCEPT_ENTER = 'dsh-piano:concept-enter';
     const CONCEPT_ACK = 'dsh-piano:concept-ack';
+    const NINJA_ENTER = 'dsh-piano:ninja-enter';
+    const NINJA_ACK = 'dsh-piano:ninja-ack';
+    const NINJA_DURATION_MS = 30000;
+    const NINJA_FRUITS = Object.freeze([
+      { name: '🍎', note: 0, label: 'Do', color: '#ff5252' },
+      { name: '🍊', note: 2, label: 'Re', color: '#ff9800' },
+      { name: '🍋', note: 4, label: 'Mi', color: '#ffeb3b' },
+      { name: '🥝', note: 5, label: 'Fa', color: '#69f0ae' },
+      { name: '🫐', note: 7, label: 'Sol', color: '#40c4ff' },
+      { name: '🍇', note: 9, label: 'La', color: '#ab47bc' },
+      { name: '🍓', note: 11, label: 'Si', color: '#ff4081' },
+    ]);
     const TRIGGER_WINDOW_MS = 1500;
+    const MAX_NOTE_GAP_MS = 400;
     const ENTER_MS = 900;
     const EXIT_MS = 680;
     const MAX_MAPPINGS = 64;
@@ -105,6 +118,8 @@ window.__ModuleLoader__.load({
         conceptTitle: '概念演奏模式',
         conceptHintPlay: '1 – 7 弹奏  ·  点按琴键',
         conceptHintExit: 'ESC 退出',
+        ninjaTitle: '水果忍者音阶模式',
+        ninjaHint: (sec, score) => `划开水果演奏音阶  ·  剩余 ${sec}s  ·  切开 ${score}`,
         keyAriaWhite: (name, digit) => `${name}，数字键 ${digit}`,
         keyAriaBlack: (name, letter) => `${name}，${letter} 键`,
         blackNames: { 1: '升 Do', 3: '升 Re', 6: '升 Fa', 8: '升 Sol', 10: '升 La' },
@@ -138,6 +153,8 @@ window.__ModuleLoader__.load({
         conceptTitle: 'Concept performance mode',
         conceptHintPlay: '1 – 7 to play  ·  tap the keys',
         conceptHintExit: 'ESC to exit',
+        ninjaTitle: 'Fruit Ninja scale mode',
+        ninjaHint: (sec, score) => `Slice fruits to play  ·  ${sec}s left  ·  sliced ${score}`,
         keyAriaWhite: (name, digit) => `${name}, number key ${digit}`,
         keyAriaBlack: (name, letter) => `${name}, ${letter} key`,
         blackNames: { 1: 'C sharp', 3: 'D sharp', 6: 'F sharp', 8: 'G sharp', 10: 'A sharp' },
@@ -341,6 +358,21 @@ window.__ModuleLoader__.load({
     function createAudioEngine() {
       let context = null;
       let master = null;
+      let compressor = null;
+      const LOOKAHEAD_SEC = 0.002;
+
+      function tryResume(audio) {
+        if (!audio) return;
+        const state = audio.state;
+        if (state !== 'suspended' && state !== 'interrupted') return;
+        if (typeof audio.resume !== 'function') return;
+        try {
+          const resumed = audio.resume();
+          if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {});
+        } catch {
+          /* next key gesture retries silently */
+        }
+      }
 
       function ensureContext() {
         if (context && context.state !== 'closed') return context;
@@ -350,28 +382,41 @@ window.__ModuleLoader__.load({
           context = new Ctor({ latencyHint: 'interactive' });
           master = context.createGain();
           master.gain.value = 0.8;
-          master.connect(context.destination);
+          if (typeof context.createDynamicsCompressor === 'function') {
+            compressor = context.createDynamicsCompressor();
+            compressor.threshold.value = -12;
+            compressor.knee.value = 18;
+            compressor.ratio.value = 4;
+            compressor.attack.value = 0.003;
+            compressor.release.value = 0.12;
+            master.connect(compressor);
+            compressor.connect(context.destination);
+          } else {
+            compressor = null;
+            master.connect(context.destination);
+          }
           return context;
         } catch {
           context = null;
           master = null;
+          compressor = null;
           return null;
         }
+      }
+
+      function warmup() {
+        const audio = ensureContext();
+        if (!audio) return false;
+        tryResume(audio);
+        return true;
       }
 
       function play(noteIndex, rich) {
         try {
           const audio = ensureContext();
           if (!audio || !master) return false;
-          if (audio.state === 'suspended') {
-            try {
-              const resumed = audio.resume();
-              if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {});
-            } catch {
-              /* the next key gesture can resume it again */
-            }
-          }
-          const now = audio.currentTime;
+          tryResume(audio);
+          const now = audio.currentTime + LOOKAHEAD_SEC;
           const frequency = NOTE_FREQUENCIES[Math.max(0, Math.min(NOTE_FREQUENCIES.length - 1, noteIndex))];
           const duration = rich ? 1.9 : 0.72;
           const peak = rich ? 0.2 : 0.14;
@@ -421,6 +466,7 @@ window.__ModuleLoader__.load({
         const old = context;
         context = null;
         master = null;
+        compressor = null;
         if (!old) return;
         try {
           const closed = old.close();
@@ -430,7 +476,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return { play, dispose };
+      return { warmup, play, dispose };
     }
 
     /* ================================================================== *
@@ -1269,12 +1315,19 @@ window.__ModuleLoader__.load({
         }
         const store = createStore(loadMappings());
         const audio = createAudioEngine();
+        audio.warmup();
         const burstRef = { current: null };
+        const keyGeometryCache = new Map();
+        let pendingPointerNote = null;
+        let pointerMoveRaf = 0;
         let buffer = [];
         let sequence = 0;
         let toastSequence = 0;
         let toastTimer = null;
         let conceptTimer = null;
+        let ninjaTimer = null;
+        let ninjaTickTimer = null;
+        let ninjaSpawnTimer = null;
         let priorFocus = null;
         let captureActive = false;
         let disposed = false;
@@ -1338,6 +1391,21 @@ window.__ModuleLoader__.load({
           }
         }
 
+        function clearNinjaTimers() {
+          if (ninjaTimer !== null) {
+            clearTimeout(ninjaTimer);
+            ninjaTimer = null;
+          }
+          if (ninjaTickTimer !== null) {
+            clearInterval(ninjaTickTimer);
+            ninjaTickTimer = null;
+          }
+          if (ninjaSpawnTimer !== null) {
+            clearInterval(ninjaSpawnTimer);
+            ninjaSpawnTimer = null;
+          }
+        }
+
         function openConcept() {
           const phase = store.getSnapshot().concept;
           if (phase === 'active' || phase === 'entering') return true;
@@ -1356,8 +1424,39 @@ window.__ModuleLoader__.load({
           return true;
         }
 
+        function openNinja() {
+          const phase = store.getSnapshot().concept;
+          if (phase === 'active' || phase === 'entering' || phase === 'ninja') return true;
+          if (phase === 'exiting') return false;
+          priorFocus = document.activeElement;
+          buffer = [];
+          clearToast();
+          clearConceptTimer();
+          clearNinjaTimers();
+          store.setNinja({ active: true, remainingSec: 30, score: 0 });
+          store.setConcept('ninja');
+          setShortcutCapture(true);
+          const deadline = Date.now() + NINJA_DURATION_MS;
+          ninjaTickTimer = setInterval(() => {
+            if (disposed || store.getSnapshot().concept !== 'ninja') {
+              clearNinjaTimers();
+              return;
+            }
+            const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+            const cur = store.getSnapshot().ninja;
+            store.setNinja({ ...cur, remainingSec: left });
+          }, 250);
+          ninjaTimer = setTimeout(() => {
+            if (disposed) return;
+            if (store.getSnapshot().concept === 'ninja') finishExit();
+          }, NINJA_DURATION_MS);
+          return true;
+        }
+
         function finishExit() {
           conceptTimer = null;
+          clearNinjaTimers();
+          store.setNinja({ active: false, remainingSec: 30, score: 0 });
           if (disposed) return;
           setShortcutCapture(false);
           store.setConcept('idle');
@@ -1366,6 +1465,10 @@ window.__ModuleLoader__.load({
 
         function beginExit() {
           const phase = store.getSnapshot().concept;
+          if (phase === 'ninja') {
+            finishExit();
+            return;
+          }
           if (phase !== 'entering' && phase !== 'active') return;
           clearConceptTimer();
           store.setConcept('exiting');
@@ -1389,18 +1492,48 @@ window.__ModuleLoader__.load({
               }
             }, 155);
           }
-          if (key && typeof key.getBoundingClientRect === 'function') {
-            const rect = key.getBoundingClientRect();
-            const x = rect.left + rect.width / 2;
-            const y = rect.top + Math.min(rect.height * 0.32, 70);
-            if (burstRef.current) {
-              try {
-                burstRef.current(x, y, noteIndex);
-              } catch {
-                /* the canvas may be between resize frames */
-              }
+          const cached = keyGeometryCache.get(noteIndex);
+          if (cached && burstRef.current) {
+            try {
+              burstRef.current(cached.x, cached.y, noteIndex);
+            } catch {
+              /* the canvas may be between resize frames */
             }
           }
+        }
+
+        function cacheConceptGeometry() {
+          keyGeometryCache.clear();
+          if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+          let keys = [];
+          try {
+            keys = Array.from(document.querySelectorAll('[data-dsh-piano-key]'));
+          } catch {
+            return;
+          }
+          for (const key of keys) {
+            if (!key || typeof key.getBoundingClientRect !== 'function') continue;
+            const noteAttr = key.getAttribute && key.getAttribute('data-dsh-piano-key');
+            const noteIndex = Number(noteAttr);
+            if (!Number.isFinite(noteIndex)) continue;
+            const rect = key.getBoundingClientRect();
+            keyGeometryCache.set(noteIndex, {
+              x: rect.left + rect.width / 2,
+              y: rect.top + Math.min(rect.height * 0.32, 70),
+            });
+          }
+        }
+
+        function schedulePointerVisual(noteIndex, element) {
+          pendingPointerNote = { noteIndex, element };
+          if (pointerMoveRaf || typeof requestAnimationFrame !== 'function') return;
+          pointerMoveRaf = requestAnimationFrame(() => {
+            pointerMoveRaf = 0;
+            const next = pendingPointerNote;
+            pendingPointerNote = null;
+            if (!next || disposed || store.getSnapshot().concept !== 'active') return;
+            triggerConceptNote(next.noteIndex, next.element);
+          });
         }
 
         async function executeMapping(mapping) {
@@ -1426,6 +1559,11 @@ window.__ModuleLoader__.load({
 
         function handleScalePress(digit, now) {
           audio.play(WHITE_NOTES[digit - 1], false);
+          // Gap limit takes precedence over total window: a pause longer than
+          // MAX_NOTE_GAP_MS is treated as normal melody playing, not a command.
+          if (buffer.length > 0 && now - buffer[buffer.length - 1].at > MAX_NOTE_GAP_MS) {
+            buffer = [];
+          }
           buffer.push({ digit: String(digit), at: now });
           buffer = buffer.filter((entry) => now - entry.at <= TRIGGER_WINDOW_MS);
           const mappings = store.getSnapshot().mappings;
@@ -1506,6 +1644,11 @@ window.__ModuleLoader__.load({
           window.dispatchEvent(new CustomEvent(CONCEPT_ACK, { detail: { ok, busy: !ok } }));
         }
 
+        function onNinjaEnter() {
+          const ok = openNinja();
+          window.dispatchEvent(new CustomEvent(NINJA_ACK, { detail: { ok, busy: !ok } }));
+        }
+
         function Overlay(props) {
           const useDocumentPortal = props && props.useDocumentPortal;
           const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null;
@@ -1513,11 +1656,13 @@ window.__ModuleLoader__.load({
           const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
           const phase = snapshot.concept;
           const visible = phase !== 'idle';
+          const isNinja = phase === 'ninja';
           const canvasRef = useRef(null);
           const stageRef = useRef(null);
+          const ninjaCanvasRef = useRef(null);
 
           useEffect(() => {
-            if (!visible) return undefined;
+            if (!visible || isNinja) return undefined;
             const canvas = canvasRef.current;
             if (!canvas) return undefined;
             const field = createParticleField(canvas);
@@ -1530,7 +1675,162 @@ window.__ModuleLoader__.load({
               if (burstRef.current === field.burst) burstRef.current = null;
               field.stop();
             };
-          }, [visible]);
+          }, [visible, isNinja]);
+
+          useEffect(() => {
+            if (!isNinja) return undefined;
+            const canvas = ninjaCanvasRef.current;
+            if (!canvas || typeof canvas.getContext !== 'function') return undefined;
+            const g = canvas.getContext('2d');
+            if (!g) return undefined;
+            let width = window.innerWidth || 1280;
+            let height = window.innerHeight || 800;
+            let dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const fruits = [];
+            const particles = [];
+            const trail = [];
+            let raf = 0;
+            let last = 0;
+            let alive = true;
+
+            function resize() {
+              width = window.innerWidth || 1280;
+              height = window.innerHeight || 800;
+              dpr = Math.min(window.devicePixelRatio || 1, 2);
+              canvas.width = Math.max(1, Math.round(width * dpr));
+              canvas.height = Math.max(1, Math.round(height * dpr));
+              g.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+            resize();
+
+            function spawnFruit() {
+              const spec = NINJA_FRUITS[Math.floor(Math.random() * NINJA_FRUITS.length)];
+              const x = width * (0.14 + Math.random() * 0.72);
+              const vx = (width / 2 - x) * (0.35 + Math.random() * 0.55);
+              const vy = -(height * (0.78 + Math.random() * 0.28));
+              fruits.push({
+                x,
+                y: height + 36,
+                vx,
+                vy,
+                r: 30,
+                sliced: false,
+                spec,
+              });
+            }
+
+            function sliceAt(px, py) {
+              trail.push({ x: px, y: py, life: 0.18 });
+              for (let i = fruits.length - 1; i >= 0; i -= 1) {
+                const f = fruits[i];
+                if (f.sliced) continue;
+                const dx = px - f.x;
+                const dy = py - f.y;
+                if (dx * dx + dy * dy <= (f.r + 18) * (f.r + 18)) {
+                  f.sliced = true;
+                  audio.play(f.spec.note, true);
+                  const cur = store.getSnapshot().ninja;
+                  store.setNinja({ ...cur, score: cur.score + 1 });
+                  for (let k = 0; k < 18; k += 1) {
+                    const ang = Math.random() * Math.PI * 2;
+                    const spd = 90 + Math.random() * 240;
+                    particles.push({
+                      x: f.x,
+                      y: f.y,
+                      vx: Math.cos(ang) * spd,
+                      vy: Math.sin(ang) * spd,
+                      color: f.spec.color,
+                      life: 0.55 + Math.random() * 0.25,
+                      ttl: 0.8,
+                      size: 3 + Math.random() * 4,
+                    });
+                  }
+                }
+              }
+            }
+
+            const onPointerMove = (event) => sliceAt(event.clientX, event.clientY);
+            const onPointerDown = (event) => sliceAt(event.clientX, event.clientY);
+            canvas.addEventListener('pointermove', onPointerMove);
+            canvas.addEventListener('pointerdown', onPointerDown);
+            window.addEventListener('resize', resize);
+            spawnFruit();
+            ninjaSpawnTimer = setInterval(() => {
+              if (!alive) return;
+              spawnFruit();
+              if (Math.random() < 0.45) spawnFruit();
+            }, 720);
+
+            function tick(ts) {
+              if (!alive) return;
+              const dt = Math.min(0.04, last ? (ts - last) / 1000 : 0.016);
+              last = ts;
+              g.clearRect(0, 0, width, height);
+              for (let i = fruits.length - 1; i >= 0; i -= 1) {
+                const f = fruits[i];
+                f.vy += 680 * dt;
+                f.x += f.vx * dt;
+                f.y += f.vy * dt;
+                if (f.sliced || f.y > height + 90) {
+                  fruits.splice(i, 1);
+                  continue;
+                }
+                g.beginPath();
+                g.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+                g.fillStyle = f.spec.color;
+                g.globalAlpha = 0.22;
+                g.fill();
+                g.globalAlpha = 1;
+                g.font = '38px system-ui, sans-serif';
+                g.textAlign = 'center';
+                g.textBaseline = 'middle';
+                g.fillText(f.spec.name, f.x, f.y);
+                g.font = '600 11px ui-monospace, monospace';
+                g.fillStyle = 'rgba(255,255,255,0.85)';
+                g.fillText(f.spec.label, f.x, f.y + f.r + 12);
+              }
+              for (let i = particles.length - 1; i >= 0; i -= 1) {
+                const p = particles[i];
+                p.life -= dt;
+                if (p.life <= 0) { particles.splice(i, 1); continue; }
+                p.vy += 420 * dt;
+                p.x += p.vx * dt;
+                p.y += p.vy * dt;
+                g.globalAlpha = Math.max(0, p.life / p.ttl);
+                g.fillStyle = p.color;
+                g.beginPath();
+                g.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                g.fill();
+              }
+              g.globalAlpha = 1;
+              for (let i = trail.length - 1; i >= 0; i -= 1) {
+                const t = trail[i];
+                t.life -= dt;
+                if (t.life <= 0) { trail.splice(i, 1); continue; }
+                g.globalAlpha = t.life / 0.18;
+                g.strokeStyle = '#ffffff';
+                g.lineWidth = 4 * (t.life / 0.18);
+                if (i > 0) {
+                  g.beginPath();
+                  g.moveTo(trail[i - 1].x, trail[i - 1].y);
+                  g.lineTo(t.x, t.y);
+                  g.stroke();
+                }
+              }
+              g.globalAlpha = 1;
+              raf = requestAnimationFrame(tick);
+            }
+            raf = requestAnimationFrame(tick);
+            return () => {
+              alive = false;
+              if (raf) cancelAnimationFrame(raf);
+              clearInterval(ninjaSpawnTimer);
+              ninjaSpawnTimer = null;
+              canvas.removeEventListener('pointermove', onPointerMove);
+              canvas.removeEventListener('pointerdown', onPointerDown);
+              window.removeEventListener('resize', resize);
+            };
+          }, [isNinja]);
 
           useEffect(() => {
             if (phase !== 'active') return;
@@ -1565,6 +1865,37 @@ window.__ModuleLoader__.load({
             )
             : null;
           if (!visible) return wrapPortal(toastNode);
+
+          if (isNinja) {
+            const ninja = snapshot.ninja || { remainingSec: 30, score: 0 };
+            const ninjaContent = h(
+              'div',
+              {
+                className: 'dsh-piano-concept',
+                'data-dsh-piano-concept': '',
+                'data-dsh-piano-ninja': '',
+                'data-phase': 'ninja',
+                role: 'dialog',
+                'aria-modal': 'true',
+                'aria-label': copy.ninjaTitle,
+              },
+              h('canvas', {
+                ref: ninjaCanvasRef,
+                className: 'dsh-piano-particles',
+                style: { pointerEvents: 'auto', touchAction: 'none', cursor: 'crosshair' },
+              }),
+              h(
+                'p',
+                {
+                  className: 'dsh-piano-hint',
+                  style: { position: 'absolute', top: '24px', left: 0, right: 0, zIndex: 4 },
+                },
+                h('span', null, copy.ninjaHint(ninja.remainingSec, ninja.score)),
+                h('span', { className: 'dsh-piano-esc' }, copy.conceptHintExit),
+              ),
+            );
+            return wrapPortal(ninjaContent);
+          }
 
           const whiteKeys = CONCEPT_WHITE.map((key) => h(
             'button',
@@ -1678,6 +2009,7 @@ window.__ModuleLoader__.load({
           window.addEventListener(CHANGED_EVENT, syncMappings);
           window.addEventListener(PRESENCE_PING, onPresencePing);
           window.addEventListener(CONCEPT_ENTER, onConceptEnter);
+          window.addEventListener(NINJA_ENTER, onNinjaEnter);
           window.dispatchEvent(new CustomEvent(PRESENCE_ACK, { detail: { at: Date.now() } }));
           return () => {
             disposed = true;
@@ -1686,7 +2018,9 @@ window.__ModuleLoader__.load({
             window.removeEventListener(CHANGED_EVENT, syncMappings);
             window.removeEventListener(PRESENCE_PING, onPresencePing);
             window.removeEventListener(CONCEPT_ENTER, onConceptEnter);
+            window.removeEventListener(NINJA_ENTER, onNinjaEnter);
             clearConceptTimer();
+            clearNinjaTimers();
             clearToastTimer();
             setShortcutCapture(false);
             const phase = store.getSnapshot().concept;
@@ -1702,7 +2036,12 @@ window.__ModuleLoader__.load({
     };
 
     function createStore(initialMappings) {
-      let snapshot = { mappings: initialMappings, toast: null, concept: 'idle' };
+      let snapshot = {
+        mappings: initialMappings,
+        toast: null,
+        concept: 'idle',
+        ninja: { active: false, remainingSec: 30, score: 0 },
+      };
       const listeners = new Set();
       const emit = (patch) => {
         snapshot = { ...snapshot, ...patch };
@@ -1734,6 +2073,9 @@ window.__ModuleLoader__.load({
         setConcept(concept) {
           if (concept === snapshot.concept) return;
           emit({ concept });
+        },
+        setNinja(ninja) {
+          emit({ ninja });
         },
       };
     }

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-piano-shortcut",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "Background Web Audio number-scale shortcuts: play C4–B4 with 1–7 and trigger DSH commands from 1.5-second combinations.",
@@ -15,6 +15,7 @@
   "files": [
     "index.js",
     "client.js",
+    "logic.js",
     "icon.svg",
     "README.md",
     "locale/*.json"
