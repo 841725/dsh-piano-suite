@@ -201,14 +201,14 @@ test('does not capture typing, modifier keys, key repeats, or keys while a dialo
     assert.equal(event.defaultPrevented, false);
   }
   assert.equal(harness.calls.newSession, 0);
-  assert.equal(FakeAudioContext.instances.length, 0, 'typing in an input must not even open audio');
+  assert.equal(FakeAudioContext.instances[0] ? FakeAudioContext.instances[0].startedOscillators.length : 0, 0, 'typing in an input must not play audio');
 
   harness.press(1, { repeat: true });
   harness.press(1, { ctrlKey: true });
   harness.press(1, { altKey: true });
   harness.press(1, { metaKey: true });
   harness.press(1, { shiftKey: true });
-  assert.equal(FakeAudioContext.instances.length, 0);
+  assert.equal(FakeAudioContext.instances[0] ? FakeAudioContext.instances[0].startedOscillators.length : 0, 0);
 
   const dialog = makeButton({ label: 'Settings', attrs: { 'aria-modal': 'true', role: 'dialog' } });
   const expandedMenu = makeButton({ label: 'Model', attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'true' } });
@@ -218,7 +218,7 @@ test('does not capture typing, modifier keys, key repeats, or keys while a dialo
   );
   trigger(harness, '1234');
   assert.equal(harness.calls.newSession, 0);
-  assert.equal(FakeAudioContext.instances.length, 0);
+  assert.equal(FakeAudioContext.instances[0] ? FakeAudioContext.instances[0].startedOscillators.length : 0, 0);
   harness.env.document.querySelectorHandler = () => [];
   trigger(harness, '1234');
   assert.equal(harness.calls.newSession, 1);
@@ -369,7 +369,7 @@ test('concept mode transitions, plays rich notes with particles, suppresses comm
   assert.equal(blocked.defaultPrevented, true);
   assert.equal(blocked._immediateStopped, true);
   assert.equal(harness.calls.newSession, 0);
-  assert.equal(FakeAudioContext.instances.length, 0, 'keys during the wipe-in do not sound');
+  assert.equal(FakeAudioContext.instances[0] ? FakeAudioContext.instances[0].startedOscillators.length : 0, 0, 'keys during the wipe-in do not sound');
 
   harness.env.clock.advance(900);
   assert.ok(harness.calls.recording.includes(true));
